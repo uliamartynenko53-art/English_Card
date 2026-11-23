@@ -79,14 +79,80 @@ def init_database():
             conn.close()        
 
 
+def login_user(username):
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM users WHERE username = %s", (username,))
+            row = cur.fetchone()
+            if row:
+                return row[0]
+            cur.execute(
+                "INSERT INTO users (username) VALUES (%s) RETURNING id",
+                (username,),
+            )
+            new_id = cur.fetchone()[0]
+        conn.commit()
+        return new_id
+    finally:
+        conn.close() 
 
+def render_sidebar():
+    with st.sidebar:
+        st.header("👤 Профиль")
+        
+        if st.session_state.get("user_id"):
+            # Пользователь вошел
+            st.success(f"Привет, **{st.session_state.username}**! 👋")
+            if st.button("Выйти", use_container_width=True):
+                st.session_state.pop("user_id", None)
+                st.session_state.pop("username", None)
+                st.rerun()
+        else:
+            name = st.text_input("Введите ваше имя", placeholder="Например, Юлия")
+            if st.button("Войти", use_container_width=True):
+                if name.strip():
+                    user_id = login_user(name.strip())
+                    st.session_state.user_id = user_id
+                    st.session_state.username = name.strip()
+                    st.rerun()
+                else:
+                    st.warning("Пожалуйста, введите имя")
 
 
 def main():
     st.title("📚 EnglishCard - Изучай английский с удовольствием!")
 
+    if "user_id" not in st.session_state:
+        st.session_state.user_id = None
+    if "username" not in st.session_state:
+        st.session_state.username = None
+
     init_database()
-    st.success("База данных подключена и таблицы созданы!")
+    
+
+    render_sidebar()
+
+    if st.session_state.user_id:
+        st.success(f"✅ Добро пожаловать, **{st.session_state.username}**!")
+        st.info("🎉 Вы успешно вошли в систему! На следующем шаге мы добавим вкладки с функционалом.")
+    else:
+        st.markdown("---")
+        st.markdown(
+            """
+            ### 👋 Добро пожаловать в EnglishCard!
+
+            Это приложение поможет вам выучить английские слова с помощью интерактивных карточек.
+
+            **Что вас ждет:**
+            - 📖 **Тренировка** — угадайте перевод слова, выбрав один из 4 вариантов
+            - ➕ **Добавление слов** — создайте свой личный словарь
+            - 🗑️ **Удаление слов** — управляйте своим словарем
+            - 📊 **Статистика** — отслеживайте свой прогресс
+
+            **Для начала работы** введите ваше имя в боковой панели слева и нажмите "Войти".
+            """
+        )
 
 
 if __name__ == "__main__":

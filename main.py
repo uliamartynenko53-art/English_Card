@@ -1,5 +1,6 @@
 """EnglishCard — приложение для изучения английского языка."""
 
+import random
 import os
 import psycopg2
 import streamlit as st
@@ -21,6 +22,7 @@ SEED_WORDS = [
     ("город", "city"), ("небо", "sky"), ("солнце", "sun"),
 ]
 
+FILLER_WORDS = ["apple", "window", "tree", "money", "dream", "river", "music", "cloud"]
 
 def get_db_connection():
     return psycopg2.connect(
@@ -97,6 +99,77 @@ def login_user(username):
     finally:
         conn.close() 
 
+def get_user_words(user_id):
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id, russian_word, english_word, 'common' AS word_type
+                FROM common_words
+                UNION ALL
+                SELECT id, russian_word, english_word, 'personal' AS word_type
+                FROM user_words
+                WHERE user_id = %s
+                ORDER BY russian_word
+            """, (user_id,))
+            rows = cur.fetchall()
+        return [
+            {"id": r[0], "russian_word": r[1], "english_word": r[2], "word_type": r[3]}
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+def update_stats(user_id, word_id, word_type, is_correct):
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, correct_answers FROM learning_stats "
+                "WHERE user_id = %s AND word_id = %s AND word_type = %s",
+                (user_id, word_id, word_type)
+            )
+            row = cur.fetchone()
+            if row:
+                stat_id, correct = row
+                new_correct = correct + (1 if is_correct else 0)
+                cur.execute("""
+                    UPDATE learning_stats
+                    SET correct_answers = %s,
+                        total_attempts = total_attempts + 1,
+                        last_reviewed = NOW()
+                    WHERE id = %s
+                """, (new_correct, stat_id))
+            else:
+                cur.execute("""
+                    INSERT INTO learning_stats
+                        (user_id, word_id, word_type, correct_answers, total_attempts, last_reviewed)
+                    VALUES (%s, %s, %s, %s, 1, NOW())
+                """, (user_id, word_id, word_type, 1 if is_correct else 0))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def generate_options(correct_word, all_words):
+    others = [
+        w["english_word"] for w in all_words
+        if w["english_word"] != correct_word["english_word"]
+    ]
+    # Берем до 3 случайных неправильных вариантов
+    wrong = random.sample(others, min(3, len(others)))
+    
+    
+    while len(wrong) < 3:
+        filler = random.choice(FILLER_WORDS)
+        if filler not in wrong:
+            wrong.append(filler)
+    
+    
+    options = wrong + [correct_word["english_word"]]
+    random.shuffle(options)
+    return options
+
 def render_sidebar():
     with st.sidebar:
         st.header("👤 Профиль")
@@ -120,13 +193,83 @@ def render_sidebar():
                     st.warning("Пожалуйста, введите имя")
 
 
+def render_study_tab(words):
+    st.subheader("📖 Тренировка")
+    
+    if len(words) < 4:
+        st.warning(
+            "Недостаточно слов для тренировки (нужно минимум 4). "
+            "Добавьте свои слова во вкладке '➕ Добавить слово'."
+        )
+        return
+    
+    state = st.session_state
+    
+    
+    current_key = (
+        (state.current_word["id"], state.current_word["word_type"])
+        if state.get("current_word") else None
+    )
+    
+    if current_key not in {(w["id"], w["word_type"]) for w in words}:
+        state.current_word = random.choice(words)
+        current_key = (state.current_word["id"], state.current_word["word_type"])
+    
+    
+    if state.get("options_key") != current_key:
+        state.options = generate_options(state.current_word, words)
+        state.options_key = current_key
+        state.answered = False
+        state.selected = None
+    
+    word = state.current_word
+    st.markdown(f"### Как переводится слово: **{word['russian_word']}** ?")
+    
+    
+    def answer(option, is_correct):
+        state.selected = option
+        state.answered = True
+        update_stats(state.user_id, word["id"], word["word_type"], is_correct)
+    
+    
+    cols = st.columns(2)
+    for i, option in enumerate(state.options):
+        with cols[i % 2]:
+            st.button(
+                option,
+                key=f"opt_{i}",
+                use_container_width=True,
+                disabled=state.answered,
+                on_click=answer,
+                args=(option, option == word["english_word"]),
+            )
+    
+    
+    if state.answered:
+        if state.selected == word["english_word"]:
+            st.success(f"✅ Правильно! {word['russian_word']} — {word['english_word']}")
+        else:
+            st.error(
+                f"❌ Неправильно. Попробуй еще раз! "
+                f"Правильный ответ: **{word['english_word']}**"
+            )
+        
+        if st.button("🔄 Следующее слово", type="primary", use_container_width=True):
+            state.current_word = random.choice(words)
+            state.answered = False
+            state.selected = None
+            state.options_key = None
+            st.rerun()
+
 def main():
     st.title("📚 EnglishCard - Изучай английский с удовольствием!")
 
-    if "user_id" not in st.session_state:
-        st.session_state.user_id = None
-    if "username" not in st.session_state:
-        st.session_state.username = None
+    for key in ["user_id", "username", "current_word", "options", 
+                "options_key", "selected"]:
+        if key not in st.session_state:
+            st.session_state[key] = None
+    if "answered" not in st.session_state:
+        st.session_state.answered = False
 
     init_database()
     
@@ -135,7 +278,23 @@ def main():
 
     if st.session_state.user_id:
         st.success(f"✅ Добро пожаловать, **{st.session_state.username}**!")
-        st.info("🎉 Вы успешно вошли в систему! На следующем шаге мы добавим вкладки с функционалом.")
+        
+        
+        words = get_user_words(st.session_state.user_id)
+        
+        
+        tab1, tab2 = st.tabs(["📖 Изучение", "ℹ️ О приложении"])
+        
+        with tab1:
+            render_study_tab(words)
+        
+        with tab2:
+            st.info(
+                "🎉 На следующих шагах мы добавим вкладки: "
+                "'➕ Добавить слово', '🗑️ Удалить слово' и '📊 Статистика'."
+            )
+
+
     else:
         st.markdown("---")
         st.markdown(

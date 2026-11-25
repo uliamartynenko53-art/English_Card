@@ -120,6 +120,43 @@ def get_user_words(user_id):
     finally:
         conn.close()
 
+
+def add_personal_word(user_id, russian_word, english_word):
+    if not russian_word or not english_word:
+        return False
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id FROM user_words
+                WHERE user_id = %s
+                  AND (LOWER(russian_word) = LOWER(%s) OR LOWER(english_word) = LOWER(%s))
+            """, (user_id, russian_word, english_word))
+            if cur.fetchone():
+                return False
+            cur.execute(
+                "INSERT INTO user_words (user_id, russian_word, english_word) VALUES (%s, %s, %s)",
+                (user_id, russian_word, english_word),
+            )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+def delete_personal_word(user_id, word_id):
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM user_words WHERE id = %s AND user_id = %s",
+                (word_id, user_id),
+            )
+            deleted = cur.rowcount > 0
+        conn.commit()
+        return deleted
+    finally:
+        conn.close()
+
 def update_stats(user_id, word_id, word_type, is_correct):
     conn = get_db_connection()
     try:
@@ -156,7 +193,8 @@ def generate_options(correct_word, all_words):
         w["english_word"] for w in all_words
         if w["english_word"] != correct_word["english_word"]
     ]
-    # Берем до 3 случайных неправильных вариантов
+
+    
     wrong = random.sample(others, min(3, len(others)))
     
     
@@ -175,11 +213,11 @@ def render_sidebar():
         st.header("👤 Профиль")
         
         if st.session_state.get("user_id"):
-            # Пользователь вошел
             st.success(f"Привет, **{st.session_state.username}**! 👋")
             if st.button("Выйти", use_container_width=True):
-                st.session_state.pop("user_id", None)
-                st.session_state.pop("username", None)
+               for key in ["user_id", "username", "current_word", "options", "answered", "selected", "options_key", "delete_candidate"]:
+                st.session_state.pop(key, None)
+                    
                 st.rerun()
         else:
             name = st.text_input("Введите ваше имя", placeholder="Например, Юлия")
@@ -261,6 +299,77 @@ def render_study_tab(words):
             state.options_key = None
             st.rerun()
 
+def render_add_word_tab():
+    st.subheader("➕ Добавить новое слово")
+    
+    
+    with st.form("add_word_form", clear_on_submit=True):
+        col1, col2 = st.columns(2)
+        with col1:
+            russian = st.text_input("Слово на русском", placeholder="Например, яблоко")
+        with col2:
+            english = st.text_input("Перевод на английский", placeholder="Например, apple")
+        submitted = st.form_submit_button("Добавить слово", use_container_width=True)
+    
+    if submitted:
+        if russian.strip() and english.strip():
+            if add_personal_word(st.session_state.user_id, russian.strip(), english.strip()):
+                st.success(f"✅ Слово «{russian.strip()} — {english.strip()}» добавлено!")
+                
+                
+                words = get_user_words(st.session_state.user_id)
+                personal_count = sum(1 for w in words if w["word_type"] == "personal")
+                st.info(f"📚 Всего ваших личных слов: **{personal_count}**")
+            else:
+                st.warning("⚠️ Такое слово уже есть в вашем словаре.")
+        else:
+            st.error("Заполните оба поля!")
+
+
+def render_delete_word_tab(words):
+    st.subheader("🗑️ Удалить слово")
+    
+    
+    personal = [w for w in words if w["word_type"] == "personal"]
+    
+    if not personal:
+        st.info("У вас пока нет личных слов для удаления. Добавьте их на вкладке '➕ Добавить слово'.")
+        return
+    
+    state = st.session_state
+    
+   
+    selected = st.selectbox(
+        "Выберите слово для удаления",
+        options=personal,
+        format_func=lambda w: f"{w['russian_word']} — {w['english_word']}",
+        index=None,
+        placeholder="Выберите слово...",
+    )
+    
+    if st.button("🗑️ Удалить", disabled=selected is None, use_container_width=True):
+        state.delete_candidate = selected
+    
+    
+    if state.get("delete_candidate"):
+        word = state.delete_candidate
+        
+        if (word["id"], word["word_type"]) in {(w["id"], w["word_type"]) for w in personal}:
+            st.warning(f"Точно удалить «**{word['russian_word']} — {word['english_word']}**»?")
+            col1, col2 = st.columns(2)
+            with col1:
+                if st.button("Да, удалить", type="primary", use_container_width=True):
+                    if delete_personal_word(state.user_id, word["id"]):
+                        st.success("✅ Слово удалено!")
+                    else:
+                        st.error("Не удалось удалить слово.")
+                    state.delete_candidate = None
+                    st.rerun()
+            with col2:
+                if st.button("Отмена", use_container_width=True):
+                    state.delete_candidate = None
+                    st.rerun()
+
 def main():
     st.title("📚 EnglishCard - Изучай английский с удовольствием!")
 
@@ -283,16 +392,21 @@ def main():
         words = get_user_words(st.session_state.user_id)
         
         
-        tab1, tab2 = st.tabs(["📖 Изучение", "ℹ️ О приложении"])
+        tab1, tab2, tab3 = st.tabs(["📖 Изучение",
+                                    "➕ Добавить слово",
+                                    "🗑️ Удалить слово",
+        ])
         
         with tab1:
             render_study_tab(words)
         
         with tab2:
-            st.info(
-                "🎉 На следующих шагах мы добавим вкладки: "
-                "'➕ Добавить слово', '🗑️ Удалить слово' и '📊 Статистика'."
-            )
+            render_add_word_tab()
+
+        with tab3:
+            render_delete_word_tab(words)
+            
+            
 
 
     else:
